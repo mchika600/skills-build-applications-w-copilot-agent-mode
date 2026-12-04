@@ -63,6 +63,29 @@ describe('OctoFit API contract', () => {
     expect(listed.body.teams[0]).toMatchObject({ name: 'Octocats', mascot: 'Mona' });
     expect(listed.body.teams[0].members.map((id: string) => id.toString())).toContain(member._id.toString());
   });
+  it('removes reassigned members from their previous team', async () => {
+    const previousTeam = await Team.create({ name: 'Previous team', mascot: 'Mona', members: [] });
+    const member = await User.create({
+      name: 'Mona',
+      email: 'mona@example.com',
+      team: previousTeam._id,
+      fitnessGoal: 'endurance',
+    });
+    await Team.updateOne({ _id: previousTeam._id }, { $addToSet: { members: member._id } });
+
+    const response = await request(app).post('/api/teams').send({
+      name: 'New team',
+      mascot: 'Copilot',
+      members: [member._id.toString()],
+    });
+
+    expect(response.status).toBe(201);
+    const updatedPreviousTeam = await Team.findById(previousTeam._id);
+    const updatedMember = await User.findById(member._id);
+    expect(updatedPreviousTeam?.members.map((id) => id.toString())).not.toContain(member._id.toString());
+    expect(response.body.team.members.map((id: string) => id.toString())).toContain(member._id.toString());
+    expect(updatedMember?.team?.toString()).toBe(response.body.team._id);
+  });
   it('orders leaderboard entries by total points', async () => {
     const mona = await createUserAndTeam('Mona', 'mona@example.com', 'Mona', 'Octocats');
     const hubot = await createUserAndTeam('Hubot', 'hubot@example.com', 'Hubot', 'Robocats');
@@ -76,6 +99,26 @@ describe('OctoFit API contract', () => {
     expect(response.body.leaderboard.map(({ teamName, totalPoints, rank }: { teamName: string; totalPoints: number; rank: number }) => ({ teamName, totalPoints, rank }))).toEqual([
       { teamName: 'Robocats', totalPoints: 35, rank: 1 },
       { teamName: 'Octocats', totalPoints: 25, rank: 2 },
+    ]);
+  });
+  it('includes teams with no activity at zero points', async () => {
+    const active = await createUserAndTeam('Mona', 'mona@example.com', 'Mona', 'Active team');
+    await Team.create({ name: 'Inactive team', mascot: 'Copilot', members: [] });
+    await Activity.create({
+      user: active.user._id,
+      team: active.team._id,
+      type: 'run',
+      minutes: 25,
+      points: 25,
+      occurredAt: new Date(),
+    });
+
+    const response = await request(app).get('/api/leaderboard');
+
+    expect(response.status).toBe(200);
+    expect(response.body.leaderboard).toEqual([
+      { teamName: 'Active team', totalPoints: 25, rank: 1 },
+      { teamName: 'Inactive team', totalPoints: 0, rank: 2 },
     ]);
   });
   it('suggests workouts that match each user activity pattern', async () => {
