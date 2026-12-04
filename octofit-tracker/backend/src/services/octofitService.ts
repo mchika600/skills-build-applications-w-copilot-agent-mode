@@ -82,29 +82,31 @@ export async function createTeam(_input: unknown) {
     members: memberIds,
   });
   if (memberIds.length > 0) {
+    await Team.updateMany(
+      { _id: { $ne: team._id }, members: { $in: memberIds } },
+      { $pull: { members: { $in: memberIds } } },
+    );
     await User.updateMany({ _id: { $in: memberIds } }, { $set: { team: team._id } });
   }
   return team;
 }
 
 export async function getLeaderboard() {
-  const totals = await Activity.aggregate<{ _id: mongoose.Types.ObjectId; totalPoints: number }>([
-    { $group: { _id: '$team', totalPoints: { $sum: '$points' } } },
+  const [totals, teams] = await Promise.all([
+    Activity.aggregate<{ _id: mongoose.Types.ObjectId; totalPoints: number }>([
+      { $group: { _id: '$team', totalPoints: { $sum: '$points' } } },
+    ]),
+    Team.find().lean(),
   ]);
-
-  const teams = await Team.find({
-    _id: { $in: totals.map((entry) => entry._id) },
-  }).lean();
-  const teamNames = new Map(
-    teams.map((team) => [team._id.toString(), team.name]),
+  const pointsByTeam = new Map(
+    totals.map((entry) => [entry._id.toString(), entry.totalPoints]),
   );
 
-  return totals
-    .map((entry) => ({
-      teamName: teamNames.get(entry._id.toString()) ?? '',
-      totalPoints: entry.totalPoints,
+  return teams
+    .map((team) => ({
+      teamName: team.name,
+      totalPoints: pointsByTeam.get(team._id.toString()) ?? 0,
     }))
-    .filter((entry) => entry.teamName.length > 0)
     .sort((left, right) =>
       right.totalPoints - left.totalPoints
       || left.teamName.localeCompare(right.teamName),
